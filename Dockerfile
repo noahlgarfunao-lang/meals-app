@@ -9,4 +9,4 @@ USER node
 VOLUME /app/data
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 CMD node -e "fetch('http://localhost:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-CMD ["sh", "-c", "node --disable-warning=ExperimentalWarning seed.js && node --disable-warning=ExperimentalWarning server.js"]
+CMD ["sh", "-c", "node tools/restore.js; node --disable-warning=ExperimentalWarning seed.js && exec node --disable-warning=ExperimentalWarning server.js"]

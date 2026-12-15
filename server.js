@@ -223,6 +223,7 @@ function parseRecipeBody(body) {
 // ---------- AUTH ----------
 const api = express.Router();
 api.use(auth);
+api.use((req, res, next) => { if (req.method !== 'GET' && req.path !== '/event') res.on('finish', () => { if (res.statusCode < 400) require('./lib/backup').markDirty(); }); next(); });
 // ---- Medición del embudo (contadores anónimos por día; sin cookies ni identificadores) ----
 db.exec('CREATE TABLE IF NOT EXISTS events (day TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, name))');
 const countEvent = (name) => { try { db.prepare("INSERT INTO events (day,name,n) VALUES (date('now'),?,1) ON CONFLICT(day,name) DO UPDATE SET n=n+1").run(name); } catch {} };
@@ -671,5 +672,5 @@ app.use((req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html'))
 
 app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: 'Error del servidor' }); });
 
-if (require.main === module) app.listen(PORT, () => console.log(`Meals → http://localhost:${PORT}`));
+if (require.main === module) { app.listen(PORT, () => console.log(`Meals → http://localhost:${PORT}`)); require('./lib/backup').schedule(db, DATA_DIR); }
 module.exports = app;
