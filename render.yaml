@@ -1,0 +1,14 @@
+# Blueprint de Render: crea el servicio web gratis desde este repositorio.
+services:
+  - type: web
+    name: meals
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEMO_AUTOVERIFY   # sin servidor de correo: las cuentas nuevas quedan verificadas (solo para demos)
+        value: "1"

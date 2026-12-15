@@ -1,0 +1,24 @@
+{
+  "name": "lean-meals",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Meals · recetas Fit y Cheet Meal, planings y lista de la compra",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "seed": "node --disable-warning=ExperimentalWarning seed.js",
+    "images": "node --disable-warning=ExperimentalWarning tools/apply-images.js",
+    "test": "node --disable-warning=ExperimentalWarning test/smoke.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.3.1"
+  }
+}

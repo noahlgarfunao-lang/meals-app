@@ -1,0 +1,143 @@
+// Prueba de humo de la API con una BD temporal
+process.env.NODE_ENV = 'test';
+process.env.DATA_DIR = require('fs').mkdtempSync(require('os').tmpdir() + '/lm-');
+const app = require('../server');
+const { outbox } = require('../mailer');
+require('child_process').execFileSync('node', [require('path').join(__dirname, '../seed.js')], { env: process.env });
+const assert = require('assert');
+const srv = app.listen(0, async () => {
+  const base = `http://localhost:${srv.address().port}/api`;
+  let cookie = '';
+  const call = async (m, p, body, form) => {
+    const r = await fetch(base + p, { method: m, headers: { ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: form || (body ? JSON.stringify(body) : undefined) });
+    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    return { s: r.status, j: await r.json().catch(() => ({})) };
+  };
+  const ok = (c, m) => { assert(c, m); console.log('✓', m); };
+  try {
+    let r = await call('POST', '/auth/register', { username: 'lucia', email: 'l@x.es', password: 'short' }); ok(r.s === 400, 'registro rechaza contraseña corta');
+    r = await call('POST', '/auth/register', { username: 'lucia', email: 'l@x.es', password: 'password123' }); ok(r.s === 400, 'registro exige aceptar términos');
+    r = await call('POST', '/auth/register', { username: 'lucia', email: 'l@x.es', password: 'password123', accept: true }); ok(r.s === 201 && r.j.user.stats.level === 'Starter', 'registro + nivel Starter');
+    r = await call('GET', '/me'); ok(r.j.user.username === 'lucia' && !r.j.user.email_verified, 'sesión por cookie, email sin verificar');
+    const tokenOf = (re) => { const m = outbox.slice().reverse().find((x) => re.test(x.subject)); return m && m.text.match(/token=([a-f0-9]+)/)[1]; };
+    const form0 = new FormData(); form0.append('data', JSON.stringify({ title: 'Bloqueada', ingredients: [{ name: 'a' }], steps: ['b'] }));
+    r = await call('POST', '/recipes', null, form0); ok(r.s === 403 && r.j.code === 'unverified', 'subir receta exige email verificado');
+    r = await call('POST', '/auth/verify', { token: 'mal' }); ok(r.s === 400, 'token de verificación falso rechazado');
+    const vt = tokenOf(/Verifica/); r = await call('POST', '/auth/verify', { token: vt }); ok(r.s === 200, 'verificar email con el enlace');
+    r = await call('POST', '/auth/verify', { token: vt }); ok(r.s === 400, 'el enlace de verificación es de un solo uso');
+    r = await call('GET', '/me'); ok(r.j.user.email_verified, 'email marcado como verificado');
+    r = await call('GET', '/recipes?section=cheat'); ok(r.j.recipes.length === 8 && r.j.recipes.every(x => x.section === 'cheat'), 'sección Cheet Meal');
+    const cheat = r.j.recipes[0];
+    r = await call('GET', '/recipes/' + cheat.id); ok(r.j.recipe.fit_alt && r.j.recipe.fit_alt.section === 'fit', 'cheet ofrece alternativa Fit');
+    r = await call('POST', `/recipes/${cheat.id}/rate`, { stars: 6 }); ok(r.s === 400, 'valoración fuera de 1-5 rechazada');
+    await call('POST', `/recipes/${cheat.id}/rate`, { stars: 5 });
+    r = await call('POST', `/recipes/${cheat.id}/rate`, { stars: 3 }); ok(r.j.recipe.rating === 3 && r.j.recipe.rating_count === 1, 'valorar y re-valorar actualiza');
+    r = await call('POST', '/collections', { name: 'Desayunos' }); const c1 = r.j.id;
+    r = await call('POST', '/collections', { name: 'Rápidos', parent_id: c1 }); ok(r.s === 201, 'carpeta dentro de carpeta');
+    await call('POST', `/recipes/${cheat.id}/save`, { collection_id: c1 });
+    r = await call('GET', '/saved?collection_id=' + c1); ok(r.j.recipes.length === 1, 'guardar en colección');
+    const form = new FormData(); form.append('data', JSON.stringify({ title: 'Mi receta', section: 'fit', meal: 'comida', ingredients: [{ name: 'Arroz', qty: 100, unit: 'g' }], steps: ['Cocer'] }));
+    form.append('image', new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }), 'a.png');
+    r = await call('POST', '/recipes', null, form); ok(r.s === 201, 'subir receta con foto');
+    const mine = r.j.id;
+    r = await call('POST', `/recipes/${mine}/rate`, { stars: 4 }); ok(r.s === 400, 'no se puede valorar la propia receta');
+    r = await call('POST', '/plans', { name: 'Semana 1', mode: 'algorithm', kcal: 2000 }); ok(r.s === 201, 'planing por algoritmo');
+    const pid = r.j.id;
+    r = await call('GET', '/plans/' + pid); ok(r.j.plan.days.every(d => d.items.length >= 3), 'planing con 3+ comidas por día');
+    r = await call('GET', `/plans/${pid}/shopping`); ok(r.j.total > 5, 'lista de la compra generada');
+    r = await call('POST', '/plans', { name: 'Semana 2' }); ok(r.s === 201, 'segundo planing');
+    r = await call('POST', '/plans', { name: 'Semana 3' }); ok(r.s === 402, 'límite gratuito de planings → PRO');
+    r = await call('POST', '/pro/trial'); ok(r.j.user.pro, 'prueba PRO');
+    r = await call('POST', '/plans', { name: 'Semana 3', mode: 'ai' }); ok(r.s === 201 && r.j.ai_fallback, 'PRO crea más (IA cae a algoritmo sin clave)');
+    r = await call('POST', '/admin/recipes', { title: 'x' }); ok(r.s === 403, 'importador exige admin');
+    const av = new FormData(); av.append('avatar', new Blob([Buffer.from('ffd8ffe0', 'hex')], { type: 'image/jpeg' }), 'p.jpg');
+    r = await call('POST', '/me/avatar', null, av); ok(r.j.user.avatar.startsWith('/uploads/'), 'foto de perfil se actualiza');
+    const img = await fetch(base.replace('/api', '') + r.j.user.avatar); ok(img.status === 200, 'foto de perfil se sirve');
+    // --- editar mi versión y revertir ---
+    const fit = (await call('GET', '/recipes?section=fit')).j.recipes[0];
+    r = await call('PUT', `/recipes/${fit.id}/edit`, { title: 'X', ingredients: [{ name: 'a' }], steps: ['b'] }); ok(r.s === 409, 'solo se edita una receta ya guardada');
+    await call('POST', `/recipes/${fit.id}/save`, {});
+    const orig = (await call('GET', '/recipes/' + fit.id)).j.recipe;
+    await call('PUT', `/plans/${pid}/items`, { day: 0, slot: fit.meal, recipe_id: fit.id });
+    const before = (await call('GET', `/plans/${pid}/shopping`)).j;
+    r = await call('PUT', `/recipes/${fit.id}/edit`, { title: 'Mi versión', description: 'x', kcal: 111, ingredients: [{ name: 'Ingrediente nuevo raro', qty: 7, unit: 'g' }], steps: ['Paso mío'], notes: 'Con menos sal' });
+    ok(r.j.recipe.customized && r.j.recipe.title === 'Mi versión' && r.j.recipe.original.title === orig.title, 'edición personal guardada con el original intacto');
+    r = await call('GET', '/saved'); ok(r.j.recipes.some((x) => x.id === fit.id && x.title === 'Mi versión' && x.kcal === 111), 'la lista de guardadas muestra mi versión');
+    const after = (await call('GET', `/plans/${pid}/shopping`)).j; ok(JSON.stringify(after).includes('Ingrediente nuevo raro') && !JSON.stringify(before).includes('Ingrediente nuevo raro'), 'la lista de la compra se actualiza con mi versión');
+    r = await call('GET', '/plans/' + pid); ok(r.j.plan.days[0].items.some((i) => i.id === fit.id && i.kcal === 111), 'el planing usa mis kcal');
+    r = await call('GET', '/recipes?section=fit'); ok(r.j.recipes.find((x) => x.id === fit.id).customized, 'mi versión se ve también en explorar');
+    r = await call('DELETE', `/recipes/${fit.id}/edit`); ok(!r.j.recipe.customized && r.j.recipe.title === orig.title && r.j.recipe.kcal === orig.kcal, 'revertir devuelve el original');
+    r = await call('GET', `/plans/${pid}/shopping`); ok(!JSON.stringify(r.j).includes('Ingrediente nuevo raro'), 'tras revertir la lista vuelve al original');
+    await call('PUT', `/recipes/${fit.id}/edit`, { title: 'Otra', ingredients: [{ name: 'a' }], steps: ['b'] });
+    await call('DELETE', `/recipes/${fit.id}/save`); r = await call('GET', '/recipes/' + fit.id); ok(!r.j.recipe.customized, 'al quitar de guardadas se descarta mi versión');
+
+
+    // --- perfil nutricional, filtros, diario, logros, comentarios, sustituciones ---
+    r = await call('POST', '/me/profile', { sex: 'mujer', age: 15, height_cm: 160, weight_kg: 50, activity: 'ligero', goal: 'perder grasa' }); ok(r.s === 400 && /18/.test(r.j.error), 'el cálculo rechaza menores de 18');
+    r = await call('POST', '/me/profile', { sex: 'mujer', age: 28, height_cm: 165, weight_kg: 52, activity: 'ligero', goal: 'perder grasa', diet: 'vegetariana', allergens: ['gluten', 'inventado'] });
+    ok(r.s === 200 && r.j.result.goal === 'mantener' && r.j.user.profile.onboarded && r.j.user.profile.allergens.join() === 'gluten', 'con IMC bajo no se deja perder grasa; alérgenos validados');
+    r = await call('POST', '/me/profile', { sex: 'hombre', age: 30, height_cm: 180, weight_kg: 80, activity: 'moderado', goal: 'ganar músculo', diet: 'omnivora', allergens: ['lactosa'] });
+    ok(r.j.result.kcal > 2800 && r.j.result.protein === 152 && r.j.user.targets.kcal === r.j.result.kcal, 'calorías y macros calculados y guardados');
+    const all = (await call('GET', '/recipes')).j.recipes, safe = (await call('GET', '/recipes?safe=1')).j.recipes;
+    ok(all.every((x) => Array.isArray(x.allergens)) && safe.length > 0 && safe.length < all.length && safe.every((x) => !x.allergens.includes('lactosa')), 'filtro "para mí" excluye tus alérgenos');
+    r = await call('GET', '/recipes?diet=vegana'); ok(r.j.recipes.every((x) => x.diet === 'vegana'), 'filtro de dieta vegana');
+    r = await call('GET', '/recipes?sin=gluten,huevo'); ok(r.j.recipes.every((x) => !x.allergens.includes('gluten') && !x.allergens.includes('huevo')), 'filtro "sin" gluten y huevo');
+    const withMilk = all.find((x) => x.allergens.includes('lactosa'));
+    r = await call('GET', '/recipes/' + withMilk.id); ok(r.j.recipe.conflicts && r.j.recipe.conflicts.allergens.includes('lactosa') && Array.isArray(r.j.recipe.step_meta) && r.j.recipe.step_meta.length === r.j.recipe.steps.length, 'la receta avisa de conflictos y trae pasos con tiempos');
+    ok(Object.values(r.j.recipe.subs).some((s) => s.flags.includes('lactosa') && s.alts.some((a) => a.apt)), 'sustituciones: primero las que resuelven tu alergia');
+    const D = new Date().toISOString().slice(0, 10);
+    r = await call('POST', '/diary', { date: D, slot: 'comida', recipe_id: withMilk.id, servings: 2 }); ok(r.s === 201, 'añadir receta al diario');
+    r = await call('POST', '/diary', { date: D, slot: 'snack', name: 'Manzana', kcal: 80 }); ok(r.s === 201, 'añadir comida suelta al diario');
+    r = await call('POST', '/diary', { date: '2030-01-01', slot: 'snack', name: 'Futuro', kcal: 80 }); ok(r.s === 400, 'el diario rechaza fechas futuras');
+    r = await call('GET', '/diary?date=' + D); ok(r.j.entries.length === 2 && r.j.totals.kcal === withMilk.kcal * 2 + 80 && r.j.week.length === 7 && r.j.streak.current === 1, 'diario con totales, semana y racha');
+    r = await call('POST', `/recipes/${withMilk.id}/cooked`, { date: D, log: true, slot: 'cena', servings: 1 }); ok(r.s === 201 && r.j.logged && r.j.new_achievements.some((a) => a.key === 'primera_cocinada'), '¡Cocinada! suma al diario y desbloquea logro');
+    r = await call('GET', '/me/progress'); ok(r.j.achievements.find((a) => a.key === 'diario_1').unlocked && r.j.achievements.find((a) => a.key === 'perfil').unlocked, 'logros de diario y perfil');
+    const eid = (await call('GET', '/diary?date=' + D)).j.entries[0].id;
+    r = await call('DELETE', '/diary/' + eid); ok(r.s === 200, 'borrar entrada del diario');
+    const cf = new FormData(); cf.append('body', 'Me ha encantado');
+    cf.append('image', new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }), 'q.png');
+    r = await call('POST', `/recipes/${withMilk.id}/comments`, null, cf); ok(r.s === 201 && r.j.comment.image && r.j.comment.mine, 'comentario con foto');
+    const cid = r.j.comment.id;
+    r = await call('GET', `/recipes/${withMilk.id}/comments`); ok(r.j.comments.length === 1, 'listar comentarios');
+    r = await call('DELETE', '/comments/' + cid); ok(r.s === 200, 'borrar mi comentario');
+    r = await call('POST', `/plans/${pid}/regenerate`, { day: 1, slot: 'comida' }); ok(r.s === 200 && r.j.plan.days[1].items.some((i) => i.slot === 'comida'), 'regenerar una comida del planing');
+    ok(!r.j.plan.days.flatMap((d) => d.items).some((i) => !all.find((x) => x.id === i.id) || false), 'la comida nueva existe');
+    r = await call('GET', '/me/export'); ok(r.j.diario && r.j.perfil && !r.j.perfil.password_hash, 'exportar mis datos sin la contraseña');
+
+    // --- recuperar contraseña ---
+    await call('POST', '/auth/logout'); cookie = '';
+    const n0 = outbox.length;
+    r = await call('POST', '/auth/forgot', { email: 'noexiste@x.es' }); ok(r.s === 200 && outbox.length === n0, 'forgot no revela si el email existe');
+    r = await call('POST', '/auth/forgot', { email: 'l@x.es' }); ok(r.s === 200 && outbox.length === n0 + 1, 'forgot envía email');
+    const rt = tokenOf(/Recupera/);
+    r = await call('POST', '/auth/reset', { token: rt, password: 'corta' }); ok(r.s === 400, 'reset exige 8+ caracteres');
+    const oldCookie = (await call('POST', '/auth/login', { email: 'lucia', password: 'password123' }), cookie);
+    r = await call('POST', '/auth/reset', { token: rt, password: 'nuevaclave99' }); ok(r.s === 200, 'reset con el enlace');
+    r = await call('POST', '/auth/reset', { token: rt, password: 'otraclave99' }); ok(r.s === 400, 'enlace de reset de un solo uso');
+    const keep = cookie; cookie = oldCookie; r = await call('GET', '/me'); ok(r.j.user === null, 'sesiones antiguas se cierran tras cambiar contraseña'); cookie = keep;
+    await call('POST', '/auth/logout'); cookie = '';
+    r = await call('POST', '/auth/login', { email: 'lucia', password: 'password123' }); ok(r.s === 401, 'contraseña antigua ya no sirve');
+    r = await call('POST', '/auth/login', { email: 'lucia', password: 'nuevaclave99' }); ok(r.s === 200, 'login con la contraseña nueva');
+    await call('POST', '/auth/logout'); cookie = '';
+    r = await call('POST', '/auth/login', { email: 'lucia', password: 'nuevaclave99' }); ok(r.s === 200, 'login con usuario/contraseña');
+    r = await call('POST', '/auth/login', { email: 'lucia', password: 'mala' }); ok(r.s === 401, 'login incorrecto rechazado');
+    // SEO
+    const root = base.replace('/api', '');
+    const txt = async (p) => { const x = await fetch(root + p, { redirect: 'manual' }); return { s: x.status, t: await x.text(), h: x.headers }; };
+    let q = await txt('/robots.txt'); ok(q.s === 200 && /Sitemap: .*\/sitemap\.xml/.test(q.t) && /Disallow: \/api\//.test(q.t), 'robots.txt con sitemap');
+    q = await txt('/sitemap.xml'); ok(q.s === 200 && (q.t.match(/<loc>/g) || []).length > 15 && /\/receta\/\d+\/[a-z0-9-]+/.test(q.t), 'sitemap.xml con recetas');
+    q = await txt('/'); ok(/<link rel="canonical" href="http:\/\/localhost:\d+\/">/.test(q.t) && /og:image/.test(q.t) && !/%SITE%/.test(q.t), 'portada con canonical y Open Graph');
+    q = await txt('/recetas'); ok(q.s === 200 && /<h1>/.test(q.t) && /href="\/receta\/\d+\//.test(q.t), 'listado público de recetas');
+    q = await txt('/receta/2/mal-slug'); ok(q.s === 301 && /\/receta\/2\/tortitas-de-avena-y-platano/.test(q.h.get('location')), 'slug incorrecto redirige al canónico');
+    q = await txt('/receta/2/tortitas-de-avena-y-platano'); const ld = JSON.parse(q.t.match(/application\/ld\+json">(.*?)<\/script>/s)[1]);
+    ok(q.s === 200 && ld['@type'] === 'Recipe' && ld.recipeIngredient.length && ld.recipeInstructions.length && ld.nutrition.calories && /<h1>Tortitas/.test(q.t), 'receta con JSON-LD Recipe, h1 y contenido');
+    q = await txt('/receta/99999/x'); ok(q.s === 404 && /noindex/.test(q.t), 'receta inexistente: 404 noindex');
+    // embudo anónimo
+    let ev = await fetch(base + '/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'view_explore' }) }); ok(ev.status === 204, 'evento permitido');
+    await fetch(base + '/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'inventado<script>' }) });
+    const { db: tdb } = require('../db'); ok(!tdb.prepare("SELECT 1 FROM events WHERE name LIKE 'inventado%'").get() && tdb.prepare("SELECT n FROM events WHERE name='view_explore'").get().n >= 1 && tdb.prepare("SELECT n FROM events WHERE name='register_ok'").get().n >= 1, 'eventos: solo nombres permitidos y registro contado en servidor');
+    r = await call('GET', '/admin/funnel'); ok(r.s === 403, 'embudo solo para admin');
+    console.log('\nTODO OK');
+  } catch (e) { console.error('✗', e.message); process.exitCode = 1; }
+  srv.close(); process.exit();
+});

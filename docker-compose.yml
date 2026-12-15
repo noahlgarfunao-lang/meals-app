@@ -1,0 +1,29 @@
+# Meals en producción: la app + Caddy (HTTPS automático con Let's Encrypt y renovación sola)
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      APP_URL: https://${DOMAIN}
+    volumes:
+      - meals-data:/app/data
+    expose: ["3000"]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  meals-data:
+  caddy-data:
+  caddy-config:
